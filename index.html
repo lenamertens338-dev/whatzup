@@ -15,3 +15,213 @@ function drawExtra(){let v=$('extraView');v.replaceChildren();if(tab==='updates'
 let oldSettings=$('settings').onclick;$('settings').onclick=()=>{oldSettings();let c=current();$('chatOptions').hidden=!c;if(c){$('pin').checked=!!c.pinned;$('archive').checked=!!c.archived;$('mute').checked=!!c.muted}};let opt=document.createElement('div');opt.id='chatOptions';opt.innerHTML='<label><input type="checkbox" id="pin" style="width:auto"> Anpinnen</label><label><input type="checkbox" id="archive" style="width:auto"> Archivieren</label><label><input type="checkbox" id="mute" style="width:auto"> Stummschalten</label>'; $('contactPrefs').append(opt);for(let [id,k] of [['pin','pinned'],['archive','archived'],['mute','muted']])$(id).onchange=()=>{if(editing){editing[k]=$(id).checked;persist()}};
 let lastEvent=now();const everyday=['Hat jemand Lust auf Kaffee? ☕','Wie war euer Tag? 😊','Ich bin gerade unterwegs.','Was habt ihr am Wochenende vor?'];const work=['Kann jemand morgen den Frühdienst tauschen?','Denkt bitte an die Teambesprechung.','Wie sieht die Besetzung morgen aus?'];setInterval(()=>{let h=new Date().getHours();if(!s.sim.enabled||now()-lastEvent<s.sim.minutes*60000||(s.sim.quiet&&(h>=23||h<7)))return;let pool=s.contacts.filter(c=>!c.archived&&!c.muted&&(s.sim.groups||!c.members)&&(s.sim.work||(!c.id.startsWith('staff')&&!['icu','nursing','lead','swap','doctors'].includes(c.id)&&c.category!=='Intensivstation')));if(!pool.length)return;lastEvent=now();let c=pool[Math.floor(Math.random()*pool.length)];let texts=['icu','nursing','lead','swap','doctors'].includes(c.id)||c.category==='Intensivstation'?work:everyday;let speaker=c.members?s.contacts.find(x=>x.id===c.members[Math.floor(Math.random()*c.members.length)]):c;let text=texts[Math.floor(Math.random()*texts.length)];c.messages.push({role:'assistant',content:(c.members?speaker.name+': ':'')+text,time:now()});if(c.members&&c.members.length>1){let other=s.contacts.find(x=>x.id===c.members.find(id=>id!==speaker.id));if(other)c.messages.push({role:'assistant',content:other.name+': Ich melde mich später dazu 😊',time:now()})}if(active!==c.id)c.unread=(c.unread||0)+1;persist();render()},15000);render();
 </script></html>
+
+<script>
+document.title = 'WhatzUp 4.1';
+
+const KI_SERVER =
+  'https://whatzup-ki.lenamertens338.workers.dev/';
+
+let kiToken = '';
+
+try {
+  kiToken = sessionStorage.getItem('whatzup-token') || '';
+} catch {}
+
+const tokenBox = document.createElement('div');
+
+tokenBox.innerHTML = `
+  <label for="kiToken">KI-Sicherheitstoken</label>
+  <input id="kiToken" type="password"
+    autocomplete="off"
+    autocapitalize="off"
+    spellcheck="false"
+    placeholder="Cloudflare CHAT_TOKEN eingeben">
+  <p class="note">
+    Der Token wird nur für diese Browsersitzung
+    gespeichert und nicht exportiert.
+  </p>
+`;
+
+$('endpoint').after(tokenBox);
+
+if (!s.endpoint) {
+  s.endpoint = KI_SERVER;
+}
+
+const previousSettings = $('settings').onclick;
+
+$('settings').onclick = () => {
+  previousSettings();
+  $('kiToken').value = kiToken;
+};
+
+const previousSave = $('save').onclick;
+
+$('save').onclick = () => {
+  const endpoint = $('endpoint').value.trim();
+
+  if (endpoint && endpoint !== KI_SERVER &&
+      endpoint !== KI_SERVER.slice(0, -1)) {
+    alert('Bitte die vorgesehene Cloudflare-Adresse verwenden.');
+    return;
+  }
+
+  kiToken = $('kiToken').value.trim();
+
+  try {
+    sessionStorage.setItem('whatzup-token', kiToken);
+  } catch {}
+
+  previousSave();
+};
+
+$('send').onsubmit = async e => {
+  e.preventDefault();
+
+  const c = current();
+  const q = $('msg').value.trim();
+
+  if (!c || !q || busy.has(c.id)) return;
+
+  if (s.endpoint && !kiToken) {
+    alert('Bitte zuerst den KI-Sicherheitstoken eingeben.');
+    return;
+  }
+
+  busy.add(c.id);
+  errors.delete(c.id);
+
+  $('msg').value = '';
+
+  c.messages.push({
+    role: 'user',
+    content: q,
+    time: now()
+  });
+
+  persist();
+  render();
+
+  try {
+    const speaker = c.members
+      ? s.contacts.find(x =>
+          x.id === c.members[
+            Math.floor(Math.random() * c.members.length)
+          ]
+        ) || c
+      : c;
+
+    let reply;
+
+    if (s.endpoint) {
+      const persona =
+        'Du bist ' + speaker.name + '. ' +
+        speaker.story +
+        ' Du schreibst mit ' + s.lname + '.' +
+        ' Antworte natürlich, individuell und auf Deutsch.' +
+        ' Vermeide wiederholte Standardantworten.' +
+        ' Bleibe in deiner fiktiven Rolle.';
+
+      const messages = c.messages.slice(-20).map(m => ({
+        role: m.role,
+        content: String(m.content).slice(0, 1000)
+      }));
+
+      const history = messages.map(m =>
+        (m.role === 'user' ? s.lname : speaker.name)
+        + ': ' + m.content
+      ).join('\n');
+
+      const message =
+        persona +
+        '\n\nBisheriges Gespräch:\n' +
+        history.slice(-2200) +
+        '\n\nAktuelle Nachricht:\n' +
+        q.slice(0, 800);
+
+      const response = await fetch(KI_SERVER, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + kiToken
+        },
+        body: JSON.stringify({
+          message,
+          persona,
+          messages
+        }),
+        signal: AbortSignal.timeout(60000)
+      });
+
+      if (response.status === 401) {
+        throw new Error(
+          'Sicherheitstoken falsch oder ungültig.'
+        );
+      }
+
+      if (response.status === 429) {
+        throw new Error(
+          'KI-Anfragelimit erreicht.'
+        );
+      }
+
+      if (!response.ok) {
+        throw new Error('HTTP ' + response.status);
+      }
+
+      const data = await response.json();
+
+      reply = data.reply;
+
+      if (typeof reply !== 'string' || !reply.trim()) {
+        throw new Error('Keine gültige KI-Antwort.');
+      }
+
+    } else {
+      await new Promise(r => setTimeout(r, 700));
+      reply = local(speaker, q);
+    }
+
+    c.messages.push({
+      role: 'assistant',
+      content: c.members
+        ? speaker.name + ': ' + reply
+        : reply,
+      time: now()
+    });
+
+    persist();
+
+  } catch (error) {
+    errors.set(
+      c.id,
+      'KI-Verbindung fehlgeschlagen: ' + error.message
+    );
+
+  } finally {
+    busy.delete(c.id);
+    render();
+  }
+};
+
+const previousRender = render;
+
+render = function () {
+  previousRender();
+
+  if (!current()) {
+    $('headname').textContent = 'WhatzUp 4.1';
+  } else {
+    $('presence').textContent = !s.endpoint
+      ? 'Demo-Bot'
+      : kiToken
+        ? 'KI-Modus'
+        : 'KI-Token fehlt';
+  }
+};
+
+persist();
+render();
+</script>
